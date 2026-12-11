@@ -12,6 +12,7 @@ on:
       accent: { description: "Colour", required: false, type: string, default: "#2563eb" }
       platforms: { description: "apk, exe or apk,exe", required: true, type: string }
       request_id: { description: "Request id", required: true, type: string }
+      permissions: { description: "Permissions the app asks for when first opened (notifications, camera, location, microphone, photos)", required: false, type: string, default: "" }
 
 env:
   APP_ID: ${{ inputs.app_id }}
@@ -19,6 +20,7 @@ env:
   APP_NAME: ${{ inputs.app_name }}
   PACKAGE_ID: ${{ inputs.package_id }}
   ACCENT: ${{ inputs.accent }}
+  PERMISSIONS: ${{ inputs.permissions }}
 
 jobs:
   android:
