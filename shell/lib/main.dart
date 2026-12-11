@@ -10,11 +10,22 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:http/http.dart' as http;
+import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'splash.dart';
 
 void main() => runApp(const ShellApp());
+
+final navKey = GlobalKey<NavigatorState>();
+
+const _permissionText = {
+  'notifications': 'send you notifications',
+  'camera': 'use your camera',
+  'location': 'use your location',
+  'microphone': 'use your microphone',
+  'photos': 'read your photos',
+};
 
 Color _hex(String s, Color fallback) {
   final m = RegExp(r'^#([0-9a-fA-F]{6})$').firstMatch(s);
@@ -78,6 +89,52 @@ class _ShellAppState extends State<ShellApp> {
     setState(() => loaded = true);
   }
 
+  List<String> get _wanted => ((cfg['permissions'] ?? const []) as List).map((e) => '$e').toList();
+
+  Permission? _permission(String k) {
+    switch (k) {
+      case 'notifications':
+        return Permission.notification;
+      case 'camera':
+        return Permission.camera;
+      case 'location':
+        return Permission.locationWhenInUse;
+      case 'microphone':
+        return Permission.microphone;
+      case 'photos':
+        return Permission.photos;
+    }
+    return null;
+  }
+
+  // The owner chose these in Manage app. They are asked once, the first time the app is open, with a plain explanation first.
+  // Saying no is always fine: the app has to keep working without them.
+  Future<void> _askPermissions() async {
+    if (!Platform.isAndroid || _wanted.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool('permissions_asked') == true) return;
+    await prefs.setBool('permissions_asked', true);
+    final ctx = navKey.currentContext;
+    if (ctx == null || !ctx.mounted) return;
+    final list = _wanted.where(_permissionText.containsKey).map((k) => _permissionText[k]).join(', ');
+    final go = await showDialog<bool>(
+      context: ctx,
+      builder: (c) => AlertDialog(
+        title: const Text('Allow access?'),
+        content: Text('This app would like to $list so that everything in it works. You can say no and still use the app.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Not now')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Continue')),
+        ],
+      ),
+    );
+    if (go != true) return;
+    for (final k in _wanted) {
+      final p = _permission(k);
+      if (p != null) await p.request();
+    }
+  }
+
   String get brand => (info?.brand ?? '').isNotEmpty ? info!.brand : '${cfg['brand'] ?? 'Agent Workbench'}';
 
   Future<void> _refresh() async {
@@ -120,6 +177,7 @@ class _ShellAppState extends State<ShellApp> {
     return MaterialApp(
       title: name,
       debugShowCheckedModeBanner: false,
+      navigatorKey: navKey,
       theme: ThemeData(colorScheme: ColorScheme.fromSeed(seedColor: accent), useMaterial3: true),
       home: Scaffold(body: SafeArea(child: _body(i, name, accent))),
     );
@@ -147,13 +205,28 @@ class _ShellAppState extends State<ShellApp> {
         child: Stack(children: [
           InAppWebView(
             initialUrlRequest: URLRequest(url: WebUri(i.backendUrl)),
+            // The page can tell which shell it is in (navigator.userAgent contains WorkbenchShell/android or WorkbenchShell/windows).
+            initialSettings: InAppWebViewSettings(applicationNameForUserAgent: 'WorkbenchShell/${Platform.isWindows ? 'windows' : 'android'}'),
             onReceivedError: (c, req, err) {
               if (req.isForMainFrame ?? false) setState(() => offline = pageReady = true);
             },
-            onLoadStop: (c, u) => setState(() {
-              offline = false;
-              pageReady = true;
-            }),
+            // Pages in the app may ask for the camera, microphone or location: allow only what the owner switched on.
+            onPermissionRequest: (c, req) async {
+              bool allowed(PermissionResourceType r) =>
+                  (r == PermissionResourceType.CAMERA && _wanted.contains('camera')) ||
+                  (r == PermissionResourceType.MICROPHONE && _wanted.contains('microphone')) ||
+                  (r == PermissionResourceType.CAMERA_AND_MICROPHONE && _wanted.contains('camera') && _wanted.contains('microphone'));
+              return PermissionResponse(resources: req.resources, action: req.resources.every(allowed) ? PermissionResponseAction.GRANT : PermissionResponseAction.DENY);
+            },
+            onGeolocationPermissionsShowPrompt: (c, origin) async =>
+                GeolocationPermissionShowPromptResponse(origin: origin, allow: _wanted.contains('location'), retain: true),
+            onLoadStop: (c, u) {
+              setState(() {
+                offline = false;
+                pageReady = true;
+              });
+              _askPermissions();
+            },
           ),
           if (!pageReady)
             Positioned.fill(
